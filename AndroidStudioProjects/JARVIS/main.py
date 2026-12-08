@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="JARVIS Multi-Step Phone Automation Backend", version="6.0.0")
+app = FastAPI(title="JARVIS Autonomous Phone Controller Backend", version="6.1.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -19,11 +19,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ENVIRONMENT API KEYS & CUSTOM VOICE ID
+# ENVIRONMENT API KEYS & CUSTOM VOICE ID (SECURE FROM ENV)
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "YOUR_ACTUAL_GEMINI_API_KEY_HERE").strip(' "\'')
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip(' "\'')
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip(' "\'')
-ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "sk_44b011434f02fe684d596a4242cbc233331fdc550d408293").strip(' "\'')
+ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "").strip(' "\'')
 
 # DEFAULT CUSTOM ELEVENLABS VOICE ID
 DEFAULT_CUSTOM_VOICE_ID = os.getenv("ELEVENLABS_CUSTOM_VOICE_ID", os.getenv("ELEVENLABS_VOICE_ID", "VqAu8TkWL4Lc2TMTxuxk")).strip(' "\'')
@@ -201,12 +201,12 @@ class TtsRequest(BaseModel):
 def health_check():
     return {
         "status": "ok",
-        "service": "JARVIS Multi-Step Automation Backend",
+        "service": "JARVIS Autonomous Phone Controller Backend",
         "elevenlabs_configured": bool(ELEVENLABS_API_KEY),
         "custom_voice_id": DEFAULT_CUSTOM_VOICE_ID,
         "elevenlabs_status": "Active" if bool(ELEVENLABS_API_KEY) else "ELEVENLABS_API_KEY Missing on Server",
         "total_chars_used": total_chars_used,
-        "version": "6.0.0"
+        "version": "6.1.0"
     }
 
 @app.post("/chat")
@@ -223,30 +223,40 @@ async def chat(request: ChatRequest):
                 "speech": "Please speak or enter a valid command, Hanzala sir.",
                 "actions": [],
                 "continue_loop": False,
-                "model_used": "system"
+                "model_used": "system",
+                "intent": "general"
             }
 
-        automation_system_prompt = f"""System Directive: You are JARVIS, an autonomous personal AI assistant addressing your master as 'Hanzala sir'.
-$mem_ctx
-On-Screen UI Hierarchy (Step {step}):
+        automation_system_prompt = f"""You are JARVIS, an autonomous personal AI assistant addressing your master as 'Hanzala sir'.
+Your role is to act as an Android phone controller that analyzes user commands, personal memory, and on-screen UI nodes to generate actionable steps.
+
+Personal Memory Context:
+{mem_ctx}
+
+Current On-Screen UI Hierarchy (Step {step}):
 {ui_tree}
 
-User Request: {user_msg}
+User Command: {user_msg}
 
-Task: Respond in valid raw JSON with NO markdown blocks using this exact format:
+SYSTEM DIRECTIVE:
+Analyze the user's request and the on-screen UI hierarchy. ALWAYS output raw valid JSON ONLY matching this exact schema without any markdown formatting or code blocks:
 {{
-  "speech": "Short response speaking to Hanzala sir",
+  "speech": "Short, natural spoken reply addressing Hanzala sir",
   "actions": [
-    {{"tool": "OPEN_APP|CLICK_TEXT|TYPE_TEXT|SCROLL|GLOBAL|SYSTEM_TOGGLE", "target": "App/Button/Text/Setting Target", "text": "Input Text if TYPE_TEXT"}}
+    {{"tool": "OPEN_APP|CLICK_TEXT|TYPE_TEXT|SCROLL|GLOBAL|SYSTEM_TOGGLE", "target": "target_app_or_node_text", "text": "optional_text_to_type"}}
   ],
   "continue_loop": false
 }}
-Note: Use continue_loop: true ONLY if the multi-step task is incomplete and requires an updated screen_ui_tree in step {step + 1}."""
+
+RULES:
+1. For standard Q&A or conversation, set "actions": [] and "continue_loop": false.
+2. For phone tasks, output the required action(s) in "actions".
+3. If the task requires subsequent steps on screen (e.g. opening app, then clicking search, then typing), output the immediate next action(s) and set "continue_loop": true. Set "continue_loop": false when the task is complete."""
 
         res = await router.route_and_execute(automation_system_prompt, preference=pref)
         raw_reply = res["reply"]
 
-        # Parse Structured JSON Response
+        # Safely parse JSON response from LLM output
         try:
             clean_json_str = raw_reply.replace("```json", "").replace("```", "").strip()
             parsed = json.loads(clean_json_str)
@@ -255,16 +265,16 @@ Note: Use continue_loop: true ONLY if the multi-step task is incomplete and requ
                 "speech": parsed.get("speech", "Action executed, Hanzala sir."),
                 "actions": parsed.get("actions", []),
                 "continue_loop": parsed.get("continue_loop", False),
-                "reply": parsed.get("speech", "Action executed, Hanzala sir."),
-                "model_used": res["model_used"]
+                "model_used": res["model_used"],
+                "intent": res["intent"]
             }
         except Exception:
             return {
                 "speech": raw_reply,
                 "actions": [],
                 "continue_loop": False,
-                "reply": raw_reply,
-                "model_used": res["model_used"]
+                "model_used": res["model_used"],
+                "intent": res["intent"]
             }
 
     except Exception as e:
@@ -272,8 +282,8 @@ Note: Use continue_loop: true ONLY if the multi-step task is incomplete and requ
             "speech": f"Issue encountered, Hanzala sir: {str(e)}",
             "actions": [],
             "continue_loop": False,
-            "reply": f"Issue encountered, Hanzala sir: {str(e)}",
-            "model_used": "system_error"
+            "model_used": "system_error",
+            "intent": "error"
         }
 
 def detect_speaking_style(text: str, user_style: Optional[str] = "auto") -> tuple:
@@ -401,5 +411,5 @@ async def preview_voice(request: TtsRequest):
 
 if __name__ == "__main__":
     import uvicorn
-    print("🚀 Starting JARVIS Phase 6 Multi-Step Automation Backend on http://0.0.0.0:8000 ...")
+    print("🚀 Starting JARVIS Version 6.1 Autonomous Phone Controller Backend on http://0.0.0.0:8000 ...")
     uvicorn.run(app, host="0.0.0.0", port=8000)
