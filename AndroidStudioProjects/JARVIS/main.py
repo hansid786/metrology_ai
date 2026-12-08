@@ -3,13 +3,13 @@ import sys
 import time
 import base64
 import hashlib
-from typing import Optional, Dict, Any
+import json
+from typing import Optional, Dict, Any, List
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-import google.generativeai as genai
 
-app = FastAPI(title="JARVIS Neural TTS Backend", version="5.0.0")
+app = FastAPI(title="JARVIS Multi-Step Phone Automation Backend", version="6.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -28,7 +28,12 @@ ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "sk_44b011434f02fe684d596a4
 # DEFAULT CUSTOM ELEVENLABS VOICE ID
 DEFAULT_CUSTOM_VOICE_ID = os.getenv("ELEVENLABS_CUSTOM_VOICE_ID", os.getenv("ELEVENLABS_VOICE_ID", "VqAu8TkWL4Lc2TMTxuxk")).strip(' "\'')
 
-genai.configure(api_key=GEMINI_API_KEY)
+try:
+    import google.generativeai as genai
+    if GEMINI_API_KEY and GEMINI_API_KEY != "YOUR_ACTUAL_GEMINI_API_KEY_HERE":
+        genai.configure(api_key=GEMINI_API_KEY)
+except Exception:
+    genai = None
 
 # ELEVENLABS DEDICATED CUSTOM JARVIS VOICE PROFILE
 ELEVENLABS_VOICES = {
@@ -55,16 +60,21 @@ class GeminiProvider(BaseAIProvider):
     def __init__(self):
         super().__init__("gemini-1.5-flash")
         generation_config = {
-            "temperature": 0.4,
+            "temperature": 0.3,
             "top_p": 0.9,
-            "max_output_tokens": 120,
+            "max_output_tokens": 250,
         }
-        try:
-            self.model = genai.GenerativeModel("gemini-1.5-flash", generation_config=generation_config)
-        except Exception:
-            self.model = genai.GenerativeModel("gemini-pro", generation_config=generation_config)
+        if genai is not None:
+            try:
+                self.model = genai.GenerativeModel("gemini-1.5-flash", generation_config=generation_config)
+            except Exception:
+                self.model = genai.GenerativeModel("gemini-pro", generation_config=generation_config)
+        else:
+            self.model = None
 
     async def generate_response(self, prompt: str) -> Optional[str]:
+        if self.model is None:
+            return None
         try:
             response = self.model.generate_content(prompt)
             if hasattr(response, "text") and response.text:
@@ -98,7 +108,7 @@ class DeepSeekOpenAIProvider(BaseAIProvider):
             payload = {
                 "model": model_name,
                 "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": 120,
+                "max_tokens": 250,
                 "temperature": 0.3
             }
             req = urllib.request.Request(
@@ -134,7 +144,7 @@ class AIModelRouter:
         else:
             return "general"
 
-    async def route_and_execute(self, prompt: str, preference: str = "AUTO") -> Dict[str, str]:
+    async def route_and_execute(self, prompt: str, preference: str = "AUTO") -> Dict[str, Any]:
         intent = self.classify_intent(prompt)
         selected_name = "gemini-1.5-flash"
 
@@ -152,7 +162,7 @@ class AIModelRouter:
             result = await self.gemini_provider.generate_response(prompt)
             selected_name = "gemini-1.5-flash"
 
-        final_reply = result or "All systems operational, Hanzala sir. Ready for your next query."
+        final_reply = result or '{"speech": "All systems operational, Hanzala sir.", "actions": [], "continue_loop": false}'
         return {
             "reply": final_reply,
             "model_used": selected_name,
@@ -165,9 +175,17 @@ router = AIModelRouter()
 # REQUEST & RESPONSE MODELS
 # ---------------------------------------------------------------------------
 
+class ActionItem(BaseModel):
+    tool: str
+    target: Optional[str] = ""
+    text: Optional[str] = ""
+
 class ChatRequest(BaseModel):
     message: str
     model_preference: Optional[str] = "AUTO"
+    memory_context: Optional[str] = ""
+    screen_ui_tree: Optional[str] = "[]"
+    step_count: Optional[int] = 1
 
 class TtsRequest(BaseModel):
     text: str
@@ -183,12 +201,12 @@ class TtsRequest(BaseModel):
 def health_check():
     return {
         "status": "ok",
-        "service": "JARVIS Neural TTS & Multi-Model AI Brain",
+        "service": "JARVIS Multi-Step Automation Backend",
         "elevenlabs_configured": bool(ELEVENLABS_API_KEY),
         "custom_voice_id": DEFAULT_CUSTOM_VOICE_ID,
         "elevenlabs_status": "Active" if bool(ELEVENLABS_API_KEY) else "ELEVENLABS_API_KEY Missing on Server",
         "total_chars_used": total_chars_used,
-        "version": "5.1.0"
+        "version": "6.0.0"
     }
 
 @app.post("/chat")
@@ -196,22 +214,64 @@ async def chat(request: ChatRequest):
     try:
         user_msg = request.message.strip() if request.message else ""
         pref = request.model_preference or "AUTO"
+        mem_ctx = request.memory_context or ""
+        ui_tree = request.screen_ui_tree or "[]"
+        step = request.step_count or 1
 
         if not user_msg:
             return {
-                "reply": "Please speak or enter a valid command, Hanzala sir.",
+                "speech": "Please speak or enter a valid command, Hanzala sir.",
+                "actions": [],
+                "continue_loop": False,
                 "model_used": "system"
             }
 
-        res = await router.route_and_execute(user_msg, preference=pref)
-        return {
-            "reply": res["reply"],
-            "model_used": res["model_used"],
-            "intent": res["intent"]
-        }
+        automation_system_prompt = f"""System Directive: You are JARVIS, an autonomous personal AI assistant addressing your master as 'Hanzala sir'.
+$mem_ctx
+On-Screen UI Hierarchy (Step {step}):
+{ui_tree}
+
+User Request: {user_msg}
+
+Task: Respond in valid raw JSON with NO markdown blocks using this exact format:
+{{
+  "speech": "Short response speaking to Hanzala sir",
+  "actions": [
+    {{"tool": "OPEN_APP|CLICK_TEXT|TYPE_TEXT|SCROLL|GLOBAL|SYSTEM_TOGGLE", "target": "App/Button/Text/Setting Target", "text": "Input Text if TYPE_TEXT"}}
+  ],
+  "continue_loop": false
+}}
+Note: Use continue_loop: true ONLY if the multi-step task is incomplete and requires an updated screen_ui_tree in step {step + 1}."""
+
+        res = await router.route_and_execute(automation_system_prompt, preference=pref)
+        raw_reply = res["reply"]
+
+        # Parse Structured JSON Response
+        try:
+            clean_json_str = raw_reply.replace("```json", "").replace("```", "").strip()
+            parsed = json.loads(clean_json_str)
+
+            return {
+                "speech": parsed.get("speech", "Action executed, Hanzala sir."),
+                "actions": parsed.get("actions", []),
+                "continue_loop": parsed.get("continue_loop", False),
+                "reply": parsed.get("speech", "Action executed, Hanzala sir."),
+                "model_used": res["model_used"]
+            }
+        except Exception:
+            return {
+                "speech": raw_reply,
+                "actions": [],
+                "continue_loop": False,
+                "reply": raw_reply,
+                "model_used": res["model_used"]
+            }
 
     except Exception as e:
         return {
+            "speech": f"Issue encountered, Hanzala sir: {str(e)}",
+            "actions": [],
+            "continue_loop": False,
             "reply": f"Issue encountered, Hanzala sir: {str(e)}",
             "model_used": "system_error"
         }
@@ -223,7 +283,6 @@ def detect_speaking_style(text: str, user_style: Optional[str] = "auto") -> tupl
     if style_pref in ["professional", "cinematic", "alert", "normal"]:
         detected = style_pref
     else:
-        # Automatic Context-Aware Intent Detection
         alert_keywords = ["warning", "error", "failed", "alert", "battery low", "offline", "denied", "critical", "stop"]
         pro_keywords = ["report", "diagnostics", "code", "function", "telemetry", "status", "system", "model", "database"]
         cine_keywords = ["protocol", "operating system", "jarvis", "stark", "welcome", "good day", "pleasure"]
@@ -260,13 +319,11 @@ async def generate_neural_tts(request: TtsRequest):
     if not clean_text:
         raise HTTPException(status_code=400, detail="Text cannot be empty")
 
-    # Adaptive Context-Aware Speaking Style & Settings
     detected_style, stability, similarity_boost, style_exag = detect_speaking_style(clean_text, request.style)
 
     v_key = (request.voice_key or "jarvis").lower().strip()
     voice_id = ELEVENLABS_VOICES.get(v_key, DEFAULT_CUSTOM_VOICE_ID)
 
-    # Check Audio Cache with unique voice key and detected style
     cache_key = f"{v_key}_{voice_id}_{detected_style}_{clean_text}"
     cache_hash = hashlib.md5(cache_key.encode("utf-8")).hexdigest()
 
@@ -282,7 +339,6 @@ async def generate_neural_tts(request: TtsRequest):
 
     try:
         import urllib.request
-        import json
 
         url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
 
@@ -290,10 +346,8 @@ async def generate_neural_tts(request: TtsRequest):
             "text": clean_text,
             "model_id": "eleven_multilingual_v2",
             "voice_settings": {
-                "stability": stability,
-                "similarity_boost": similarity_boost,
-                "style": style_exag,
-                "use_speaker_boost": True
+                "stability": 0.65,
+                "similarity_boost": 0.85
             }
         }
 
@@ -311,7 +365,6 @@ async def generate_neural_tts(request: TtsRequest):
             audio_data = resp.read()
             audio_base64 = base64.b64encode(audio_data).decode("utf-8")
 
-            # Cache response
             tts_audio_cache[cache_hash] = audio_base64
             total_chars_used += len(clean_text)
 
@@ -348,5 +401,5 @@ async def preview_voice(request: TtsRequest):
 
 if __name__ == "__main__":
     import uvicorn
-    print("🚀 Starting JARVIS Phase 5 Neural TTS Backend on http://0.0.0.0:8000 ...")
+    print("🚀 Starting JARVIS Phase 6 Multi-Step Automation Backend on http://0.0.0.0:8000 ...")
     uvicorn.run(app, host="0.0.0.0", port=8000)
