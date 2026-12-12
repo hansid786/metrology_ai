@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="JARVIS Autonomous Phone Controller Backend", version="6.1.0")
+app = FastAPI(title="Stanford OpenJARVIS Architecture Gateway", version="7.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -44,6 +44,7 @@ ELEVENLABS_VOICES = {
 # IN-MEMORY AUDIO RESPONSE CACHE & USAGE TRACKER
 tts_audio_cache: Dict[str, str] = {}
 total_chars_used: int = 0
+start_time = time.time()
 
 # ---------------------------------------------------------------------------
 # AI MODEL PROVIDER ABSTRACTION & ROUTER
@@ -172,7 +173,7 @@ class AIModelRouter:
 router = AIModelRouter()
 
 # ---------------------------------------------------------------------------
-# REQUEST & RESPONSE MODELS
+# REQUEST & RESPONSE MODELS (OPENAI COMPATIBLE)
 # ---------------------------------------------------------------------------
 
 class ActionItem(BaseModel):
@@ -188,6 +189,16 @@ class ChatRequest(BaseModel):
     screen_image_base64: Optional[str] = ""
     step_count: Optional[int] = 1
 
+class OpenAIChatMessage(BaseModel):
+    role: str
+    content: str
+
+class OpenAIChatRequest(BaseModel):
+    model: Optional[str] = "jarvis-auto"
+    messages: List[OpenAIChatMessage]
+    temperature: Optional[float] = 0.3
+    max_tokens: Optional[int] = 250
+
 class TtsRequest(BaseModel):
     text: str
     voice_key: Optional[str] = "adam"
@@ -202,12 +213,61 @@ class TtsRequest(BaseModel):
 def health_check():
     return {
         "status": "ok",
-        "service": "JARVIS Autonomous Phone Controller Backend",
+        "service": "Stanford OpenJARVIS Architecture Gateway",
         "elevenlabs_configured": bool(ELEVENLABS_API_KEY),
         "custom_voice_id": DEFAULT_CUSTOM_VOICE_ID,
         "elevenlabs_status": "Active" if bool(ELEVENLABS_API_KEY) else "ELEVENLABS_API_KEY Missing on Server",
         "total_chars_used": total_chars_used,
-        "version": "6.2.0"
+        "version": "7.0.0"
+    }
+
+# STANFORD OPENJARVIS OPENAI-COMPATIBLE API GATEWAY ENDPOINTS
+@app.get("/v1/models")
+def list_models():
+    return {
+        "object": "list",
+        "data": [
+            {"id": "jarvis-auto", "object": "model", "owned_by": "jarvis-stanford-openjarvis"},
+            {"id": "gemini-1.5-flash", "object": "model", "owned_by": "google"},
+            {"id": "deepseek-reasoning", "object": "model", "owned_by": "deepseek"},
+            {"id": "elevenlabs-custom-tts", "object": "model", "owned_by": "elevenlabs"}
+        ]
+    }
+
+@app.get("/v1/hardware")
+def hardware_profile():
+    uptime = int(time.time() - start_time)
+    return {
+        "status": "online",
+        "uptime_seconds": uptime,
+        "hardware": "Render Web Service Container",
+        "providers": {
+            "gemini": bool(GEMINI_API_KEY),
+            "deepseek": bool(DEEPSEEK_API_KEY),
+            "openai": bool(OPENAI_API_KEY),
+            "elevenlabs": bool(ELEVENLABS_API_KEY)
+        }
+    }
+
+@app.post("/v1/chat/completions")
+async def openai_chat_completions(request: OpenAIChatRequest):
+    last_msg = request.messages[-1].content if request.messages else "Hello JARVIS"
+    res = await router.route_and_execute(last_msg, preference="AUTO")
+    return {
+        "id": f"chatcmpl-{int(time.time())}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": res["model_used"],
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": res["reply"]
+                },
+                "finish_reason": "stop"
+            }
+        ]
     }
 
 @app.post("/chat")
@@ -261,7 +321,6 @@ RULES:
         res = await router.route_and_execute(automation_system_prompt, preference=pref)
         raw_reply = res["reply"]
 
-        # Safely parse JSON response from LLM output
         try:
             clean_json_str = raw_reply.replace("```json", "").replace("```", "").strip()
             parsed = json.loads(clean_json_str)
@@ -416,5 +475,5 @@ async def preview_voice(request: TtsRequest):
 
 if __name__ == "__main__":
     import uvicorn
-    print("🚀 Starting JARVIS Version 6.1 Autonomous Phone Controller Backend on http://0.0.0.0:8000 ...")
+    print("🚀 Starting JARVIS Stanford OpenJARVIS Architecture Gateway 7.0 on http://0.0.0.0:8000 ...")
     uvicorn.run(app, host="0.0.0.0", port=8000)
