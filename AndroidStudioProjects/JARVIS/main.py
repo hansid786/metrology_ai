@@ -185,6 +185,7 @@ class ChatRequest(BaseModel):
     model_preference: Optional[str] = "AUTO"
     memory_context: Optional[str] = ""
     screen_ui_tree: Optional[str] = "[]"
+    screen_image_base64: Optional[str] = ""
     step_count: Optional[int] = 1
 
 class TtsRequest(BaseModel):
@@ -206,7 +207,7 @@ def health_check():
         "custom_voice_id": DEFAULT_CUSTOM_VOICE_ID,
         "elevenlabs_status": "Active" if bool(ELEVENLABS_API_KEY) else "ELEVENLABS_API_KEY Missing on Server",
         "total_chars_used": total_chars_used,
-        "version": "6.1.0"
+        "version": "6.2.0"
     }
 
 @app.post("/chat")
@@ -216,6 +217,7 @@ async def chat(request: ChatRequest):
         pref = request.model_preference or "AUTO"
         mem_ctx = request.memory_context or ""
         ui_tree = request.screen_ui_tree or "[]"
+        img_b64 = request.screen_image_base64 or ""
         step = request.step_count or 1
 
         if not user_msg:
@@ -227,14 +229,17 @@ async def chat(request: ChatRequest):
                 "intent": "general"
             }
 
+        vision_ctx = f"\nScreen Vision Image Attached (Base64 JPEG, size: {len(img_b64)} chars)" if img_b64 else ""
+
         automation_system_prompt = f"""You are JARVIS, an autonomous personal AI assistant addressing your master as 'Hanzala sir'.
-Your role is to act as an Android phone controller that analyzes user commands, personal memory, and on-screen UI nodes to generate actionable steps.
+Your role is to act as an Android phone controller that analyzes user commands, personal memory, on-screen UI nodes, and screen vision to generate actionable steps.
 
 Personal Memory Context:
 {mem_ctx}
 
 Current On-Screen UI Hierarchy (Step {step}):
 {ui_tree}
+{vision_ctx}
 
 User Command: {user_msg}
 
@@ -243,15 +248,15 @@ Analyze the user's request and the on-screen UI hierarchy. ALWAYS output raw val
 {{
   "speech": "Short, natural spoken reply addressing Hanzala sir",
   "actions": [
-    {{"tool": "OPEN_APP|CLICK_TEXT|TYPE_TEXT|SCROLL|GLOBAL|SYSTEM_TOGGLE", "target": "target_app_or_node_text", "text": "optional_text_to_type"}}
+    {{"tool": "OPEN_APP|CLICK_TEXT|TAP_COORDINATES|TYPE_TEXT|SCROLL|GLOBAL|SYSTEM_TOGGLE", "target": "target_app_or_node_text_or_x_y_coords", "text": "optional_text_to_type"}}
   ],
   "continue_loop": false
 }}
 
 RULES:
 1. For standard Q&A or conversation, set "actions": [] and "continue_loop": false.
-2. For phone tasks, output the required action(s) in "actions".
-3. If the task requires subsequent steps on screen (e.g. opening app, then clicking search, then typing), output the immediate next action(s) and set "continue_loop": true. Set "continue_loop": false when the task is complete."""
+2. For phone tasks, output the required action(s) in "actions". Use TAP_COORDINATES with target "x,y" (0-1000 normalized space) when clicking by screen vision location.
+3. If the task requires subsequent steps on screen, output the immediate next action(s) and set "continue_loop": true."""
 
         res = await router.route_and_execute(automation_system_prompt, preference=pref)
         raw_reply = res["reply"]
